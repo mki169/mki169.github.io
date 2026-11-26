@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PDF → Q1, Q2, … ZIP</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #f0f2f5; color: #1a1a1a; }
+  .toolbar {
+    display: flex; gap: 10px; align-items: center; padding: 12px 16px;
+    background: #fff; border-bottom: 1px solid #e0e0e0;
+    flex-wrap: wrap; position: sticky; top: 0; z-index: 100;
+  }
+  .toolbar input[type=file] { font-size: 13px; }
+  .toolbar button {
+    padding: 6px 14px; border: 1px solid #d0d0d0; background: #fff;
+    border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  .toolbar button:hover:not(:disabled) { background: #f5f5f5; }
+  .toolbar button:disabled { cursor: not-allowed; opacity: 0.45; }
+  .toolbar button.primary { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+  .toolbar button.primary:hover:not(:disabled) { background: #2563eb; }
+  .count { font-size: 13px; color: #666; margin-left: 8px; }
+  .page-nav { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+  .page-nav button { padding: 4px 10px; font-size: 13px; }
+  #page-info { font-size: 13px; min-width: 100px; text-align: center; }
+  .canvas-wrap { padding: 16px; display: flex; justify-content: center; }
+  #workspace {
+    position: relative; display: inline-block;
+    background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,0.15); max-width: 100%;
+  }
+  #pdf-canvas { display: block; max-width: calc(100vw - 32px); height: auto; }
+  #overlay {
+    position: absolute; top: 0; left: 0;
+    touch-action: none; user-select: none;
+    -webkit-user-select: none; cursor: crosshair;
+  }
+  .selection {
+    position: absolute; border: 2px solid #3b82f6;
+    background: rgba(59,130,246,0.18); cursor: move;
+  }
+  .selection.drawing { border-style: dashed; }
+  .selection .label {
+    position: absolute; top: -22px; left: -2px;
+    background: #3b82f6; color: #fff; padding: 2px 8px;
+    font-size: 12px; font-weight: 600; border-radius: 3px 3px 0 0;
+    pointer-events: none; white-space: nowrap;
+  }
+  .selection .delete {
+    position: absolute; top: -22px; right: -2px;
+    width: 22px; height: 22px; background: #ef4444; color: #fff;
+    border: none; border-radius: 3px 3px 0 0; cursor: pointer;
+    font-size: 16px; line-height: 1; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .selection .delete:hover { background: #dc2626; }
+  .selection .handle {
+    position: absolute; width: 10px; height: 10px;
+    background: #3b82f6; border: 1px solid #fff; border-radius: 2px;
+  }
+  .selection .handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
+  .selection .handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
+  .selection .handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+  .selection .handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+  .info { padding: 0 16px 24px; font-size: 13px; color: #666; text-align: center; line-height: 1.5; }
+
+  /* Settings dialog */
+  dialog {
+    border: none; border-radius: 10px; padding: 0; max-width: 580px;
+    width: 92vw; box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+    font-family: inherit; color: #1a1a1a;
+  }
+  dialog::backdrop { background: rgba(0,0,0,0.4); }
+  dialog h2 { margin: 0; padding: 16px 20px; font-size: 16px; border-bottom: 1px solid #e5e5e5; }
+  .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 16px 20px; }
+  .settings-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .settings-grid label > span { font-weight: 500; color: #333; }
+  .settings-grid input:not([type=checkbox]):not([type=range]),
+  .settings-grid select {
+    padding: 6px 8px; border: 1px solid #d0d0d0; border-radius: 4px;
+    font-size: 13px; font-family: inherit; background: #fff;
+  }
+  .settings-grid input[type=range] { width: 100%; }
+  .settings-grid input[type=checkbox] { width: auto; align-self: flex-start; margin-top: 4px; }
+  .settings-grid .full { grid-column: 1 / -1; }
+  .quality-row { display: flex; gap: 10px; align-items: center; }
+  .quality-row input { flex: 1; }
+  #quality-val { min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+  .next-preview { padding: 0 20px 12px; font-size: 12px; color: #666; }
+  .next-preview code {
+    background: #f3f3f3; padding: 2px 6px; border-radius: 3px;
+    font-family: ui-monospace, monospace; color: #3b82f6; font-weight: 600;
+  }
+  .dialog-actions {
+    display: flex; justify-content: space-between; padding: 12px 20px;
+    border-top: 1px solid #e5e5e5; background: #fafafa;
+    border-radius: 0 0 10px 10px;
+  }
+  .dialog-actions button {
+    padding: 7px 16px; border: 1px solid #d0d0d0; background: #fff;
+    border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  .dialog-actions button.primary { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+  .dialog-actions button:hover { filter: brightness(0.96); }
+  @media (max-width: 520px) { .settings-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <input type="file" id="pdf-input" accept="application/pdf,application/x-pdf">
+  <button id="export-btn" class="primary" disabled>Export ZIP</button>
+  <button id="clear-btn" disabled>Clear page</button>
+  <button id="settings-btn" type="button" title="Settings">⚙ Settings</button>
+  <span id="count" class="count">0 selections</span>
+  <div class="page-nav">
+    <button id="prev-btn" type="button" disabled title="Previous page">←</button>
+    <span id="page-info">—</span>
+    <button id="next-btn" type="button" disabled title="Next page">→</button>
+  </div>
+</div>
+
+<dialog id="settings-dialog">
+  <form id="settings-form">
+    <h2>Settings</h2>
+    <div class="settings-grid">
+      <label>
+        <span>Start number</span>
+        <input type="number" name="startNumber" min="0" step="1">
+      </label>
+      <label>
+        <span>Step between numbers</span>
+        <input type="number" name="step" min="1" step="1">
+      </label>
+      <label>
+        <span>Filename prefix</span>
+        <input type="text" name="prefix" maxlength="20">
+      </label>
+      <label>
+        <span>Zero-padding width (digits)</span>
+        <input type="number" name="padWidth" min="0" max="8" step="1">
+      </label>
+      <label>
+        <span>Image format</span>
+        <select name="format">
+          <option value="png">PNG (lossless)</option>
+          <option value="jpeg">JPEG</option>
+          <option value="webp">WebP</option>
+        </select>
+      </label>
+      <label>
+        <span>Export render scale</span>
+        <select name="exportScale">
+          <option value="1">1× (screen)</option>
+          <option value="2">2× (recommended)</option>
+          <option value="3">3× (high)</option>
+          <option value="4">4× (very high)</option>
+        </select>
+      </label>
+      <label class="full" id="quality-wrap">
+        <span>Quality (JPEG / WebP only)</span>
+        <div class="quality-row">
+          <input type="range" name="quality" min="1" max="100" step="1">
+          <span id="quality-val">92</span>
+        </div>
+      </label>
+      <label>
+        <span>Export order</span>
+        <select name="order">
+          <option value="creation">Creation order</option>
+          <option value="reading">Reading order (top→bottom)</option>
+        </select>
+      </label>
+      <label>
+        <span>Include page number in filename</span>
+        <input type="checkbox" name="includePageInName">
+      </label>
+      <label>
+        <span>Minimum selection size (px)</span>
+        <input type="number" name="minSize" min="4" max="100" step="1">
+      </label>
+    </div>
+    <div class="next-preview">Next up: <code id="next-preview">Q1</code></div>
+    <div class="dialog-actions">
+      <button type="button" id="reset-settings-btn">Reset defaults</button>
+      <button type="button" class="primary" id="close-settings-btn">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="canvas-wrap">
+  <div id="workspace">
+    <canvas id="pdf-canvas"></canvas>
+    <div id="overlay"></div>
+  </div>
+</div>
+
+<div class="info">
+  Drag on the PDF to create a selection → <strong>Q1</strong>, next → <strong>Q2</strong>, etc.<br>
+  Numbering continues across pages. Use <strong>⚙ Settings</strong> to customize numbering, filenames, quality, and export order.<br>
+  Drag inside to move, corner handles to resize, <strong>×</strong> to delete. Then click <strong>Export ZIP</strong>.
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+
+  // ---------- DOM ----------
+  const pdfInput = document.getElementById('pdf-input');
+  const canvas   = document.getElementById('pdf-canvas');
+  const overlay  = document.getElementById('overlay');
+  const exportBtn = document.getElementById('export-btn');
+  const clearBtn  = document.getElementById('clear-btn');
+  const countEl   = document.getElementById('count');
+  const prevBtn   = document.getElementById('prev-btn');
+  const nextBtn   = document.getElementById('next-btn');
+  const pageInfo  = document.getElementById('page-info');
+  const settingsBtn = document.getElementById('settings-btn');
+  const settingsDialog = document.getElementById('settings-dialog');
+  const settingsForm = document.getElementById('settings-form');
+  const nextPreviewEl = document.getElementById('next-preview');
+  const qualityVal = document.getElementById('quality-val');
+  const qualityWrap = document.getElementById('quality-wrap');
+
+  // ---------- Settings ----------
+  const DEFAULT_SETTINGS = {
+    startNumber: 1,
+    step: 1,
+    prefix: 'Q',
+    padWidth: 0,
+    format: 'png',
+    quality: 92,
+    exportScale: 2,
+    order: 'creation',
+    includePageInName: false,
+    minSize: 16,
+  };
+
+  let settings = { ...DEFAULT_SETTINGS };
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem('pdf2q_settings_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        // Only copy known keys
+        for (const k of Object.keys(DEFAULT_SETTINGS)) {
+          if (k in parsed) settings[k] = parsed[k];
+        }
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function saveSettings() {
+    try { localStorage.setItem('pdf2q_settings_v1', JSON.stringify(settings)); }
+    catch (_) { /* ignore */ }
+  }
+
+  function syncFormFromSettings() {
+    settingsForm.startNumber.value    = settings.startNumber;
+    settingsForm.step.value           = settings.step;
+    settingsForm.prefix.value         = settings.prefix;
+    settingsForm.padWidth.value       = settings.padWidth;
+    settingsForm.format.value         = settings.format;
+    settingsForm.quality.value        = settings.quality;
+    settingsForm.exportScale.value    = settings.exportScale;
+    settingsForm.order.value          = settings.order;
+    settingsForm.includePageInName.checked = settings.includePageInName;
+    settingsForm.minSize.value        = settings.minSize;
+    qualityVal.textContent = settings.quality;
+    updateQualityVisibility();
+  }
+
+  function readFormIntoSettings() {
+    settings.startNumber        = Math.max(0,  parseInt(settingsForm.startNumber.value, 10) || 0);
+    settings.step               = Math.max(1,  parseInt(settingsForm.step.value, 10) || 1);
+    settings.prefix             = String(settingsForm.prefix.value).slice(0, 20);
+    settings.padWidth           = Math.max(0, Math.min(8, parseInt(settingsForm.padWidth.value, 10) || 0));
+    settings.format             = ['png', 'jpeg', 'webp'].includes(settingsForm.format.value)
+                                    ? settingsForm.format.value : 'png';
+    settings.quality            = Math.max(1, Math.min(100, parseInt(settingsForm.quality.value, 10) || 92));
+    settings.exportScale        = Math.max(1, Math.min(4, parseInt(settingsForm.exportScale.value, 10) || 2));
+    settings.order              = settingsForm.order.value === 'reading' ? 'reading' : 'creation';
+    settings.includePageInName  = !!settingsForm.includePageInName.checked;
+    settings.minSize            = Math.max(4, Math.min(100, parseInt(settingsForm.minSize.value, 10) || 16));
+  }
+
+  function updateQualityVisibility() {
+    qualityWrap.style.display =
+      (settings.format === 'jpeg' || settings.format === 'webp') ? '' : 'none';
+  }
+
+  // ---------- State ----------
+  const PREVIEW_SCALE = 2;             // fixed preview quality (export uses settings.exportScale)
+  let pdfDoc = null;
+  let currentPage = 1;
+  let totalPages = 0;
+  const selectionsByPage = {};         // { [pageNum]: [{id,nx,ny,nw,nh}] }
+  let selections = [];                 // live working set for current page
+  let nextId = 1;
+
+  // ---------- Naming helpers ----------
+  function nameFor(globalIndex, pageNum) {
+    const number = settings.startNumber + globalIndex * settings.step;
+    let numStr = String(number);
+    if (settings.padWidth > 0) numStr = numStr.padStart(settings.padWidth, '0');
+    let base = settings.prefix + numStr;
+    if (settings.includePageInName && pageNum != null) base += '_p' + pageNum;
+    return base;
+  }
+
+  function extFor(format) {
+    return format === 'jpeg' ? 'jpg' : format === 'webp' ? 'webp' : 'png';
+  }
+
+  // ---------- Ordering ----------
+  function orderedCurrentPageSelections() {
+    if (settings.order !== 'reading') return selections;
+    return [...selections].sort((a, b) => {
+      if (Math.abs(a.ny - b.ny) > 0.02) return a.ny - b.ny;
+      return a.nx - b.nx;
+    });
+  }
+
+  function persistCurrentPage() {
+    selectionsByPage[currentPage] = selections.map(s => ({
+      id: s.id, nx: s.nx, ny: s.ny, nw: s.nw, nh: s.nh,
+    }));
+  }
+
+  function getAllSelectionsOrdered() {
+    persistCurrentPage();
+    const all = [];
+    Object.keys(selectionsByPage).map(Number).sort((a, b) => a - b).forEach(pn => {
+      (selectionsByPage[pn] || []).forEach(s => all.push({ ...s, pageNum: pn }));
+    });
+    if (settings.order === 'reading') {
+      all.sort((a, b) => {
+        if (a.pageNum !== b.pageNum) return a.pageNum - b.pageNum;
+        if (Math.abs(a.ny - b.ny) > 0.02) return a.ny - b.ny;
+        return a.nx - b.nx;
+      });
+    }
+    return all;
+  }
+
+  function totalSelectionsAllPages() {
+    let total = selections.length;
+    for (const k in selectionsByPage) {
+      if (Number(k) !== currentPage) total += selectionsByPage[k].length;
+    }
+    return total;
+  }
+
+  // ---------- Overlay sizing ----------
+  function syncOverlaySize() {
+    const r = canvas.getBoundingClientRect();
+    overlay.style.width  = r.width  + 'px';
+    overlay.style.height = r.height + 'px';
+  }
+  window.addEventListener('resize', () => {
+    if (!pdfDoc) return;
+    syncOverlaySize();
+    selections.forEach(applyStyle);
+  });
+
+  // ---------- Selection rendering ----------
+  function applyStyle(sel) {
+    const r = overlay.getBoundingClientRect();
+    sel.el.style.left   = (sel.nx * r.width)  + 'px';
+    sel.el.style.top    = (sel.ny * r.height) + 'px';
+    sel.el.style.width  = (sel.nw * r.width)  + 'px';
+    sel.el.style.height = (sel.nh * r.height) + 'px';
+  }
+
+  function renumber() {
+    const ordered = orderedCurrentPageSelections();
+    let before = 0;
+    for (let p = 1; p < currentPage; p++) before += (selectionsByPage[p] || []).length;
+
+    ordered.forEach((sel, i) => {
+      const lbl = sel.el.querySelector('.label');
+      if (lbl) lbl.textContent = nameFor(before + i, null);
+    });
+
+    const total = totalSelectionsAllPages();
+    if (total === 0) {
+      countEl.textContent = '0 selections';
+    } else {
+      countEl.textContent = total + ' selection' + (total === 1 ? '' : 's') +
+        ' · next ' + nameFor(total, null);
+    }
+
+    exportBtn.disabled = !pdfDoc;
+    clearBtn.disabled = !pdfDoc || selections.length === 0;
+    nextPreviewEl.textContent = nameFor(total, null) +
+      '.' + extFor(settings.format);
+  }
+
+  function removeSelection(sel) {
+    const idx = selections.indexOf(sel);
+    if (idx < 0) return;
+    selections.splice(idx, 1);
+    sel.el.remove();
+    renumber();
+  }
+
+  function clearCurrentPage() {
+    selections.forEach(sel => sel.el.remove());
+    selections = [];
+    renumber();
+  }
+
+  function createSelectionElement(sel) {
+    const el = document.createElement('div');
+    el.className = 'selection';
+    el.dataset.id = sel.id;
+
+    const label = document.createElement('span');
+    label.className = 'label';
+    el.appendChild(label);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'delete';
+    del.textContent = '×';
+    del.title = 'Delete';
+    el.appendChild(del);
+
+    ['nw', 'ne', 'sw', 'se'].forEach(corner => {
+      const h = document.createElement('div');
+      h.className = 'handle ' + corner;
+      h.dataset.corner = corner;
+      el.appendChild(h);
+    });
+
+    return el;
+  }
+
+  function localPointNormalized(e) {
+    const r = overlay.getBoundingClientRect();
+    return {
+      nx: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+      ny: Math.max(0, Math.min(1, (e.clientY - r.top)  / r.height)),
+    };
+  }
+
+  // ---------- Pointer interaction ----------
+  let mode = null;
+  let drag = null;
+
+  overlay.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !pdfDoc) return;
+    e.preventDefault();
+
+    const target = e.target;
+    const selEl = target.closest('.selection');
+
+    if (selEl) {
+      const id = parseInt(selEl.dataset.id, 10);
+      const sel = selections.find(s => s.id === id);
+      if (!sel) return;
+
+      if (target.classList.contains('delete')) {
+        removeSelection(sel);
+        return;
+      }
+
+      overlay.setPointerCapture(e.pointerId);
+      const p = localPointNormalized(e);
+
+      if (target.classList.contains('handle')) {
+        mode = 'resizing';
+        drag = {
+          sel, corner: target.dataset.corner, start: p,
+          orig: { nx: sel.nx, ny: sel.ny, nw: sel.nw, nh: sel.nh },
+        };
+      } else {
+        mode = 'moving';
+        drag = { sel, start: p, orig: { nx: sel.nx, ny: sel.ny } };
+      }
+      return;
+    }
+
+    const p = localPointNormalized(e);
+    const sel = { id: nextId++, nx: p.nx, ny: p.ny, nw: 0, nh: 0 };
+    sel.el = createSelectionElement(sel);
+    sel.el.classList.add('drawing');
+    overlay.appendChild(sel.el);
+    selections.push(sel);
+    applyStyle(sel);
+    renumber();
+
+    overlay.setPointerCapture(e.pointerId);
+    mode = 'drawing';
+    drag = { sel, start: p };
+  });
+
+  overlay.addEventListener('pointermove', (e) => {
+    if (!mode || !drag) return;
+    const p = localPointNormalized(e);
+
+    if (mode === 'drawing') {
+      const sel = drag.sel;
+      sel.nx = Math.min(drag.start.nx, p.nx);
+      sel.ny = Math.min(drag.start.ny, p.ny);
+      sel.nw = Math.abs(p.nx - drag.start.nx);
+      sel.nh = Math.abs(p.ny - drag.start.ny);
+      applyStyle(sel);
+    } else if (mode === 'moving') {
+      const sel = drag.sel;
+      const nx = drag.orig.nx + (p.nx - drag.start.nx);
+      const ny = drag.orig.ny + (p.ny - drag.start.ny);
+      sel.nx = Math.max(0, Math.min(1 - sel.nw, nx));
+      sel.ny = Math.max(0, Math.min(1 - sel.nh, ny));
+      applyStyle(sel);
+    } else if (mode === 'resizing') {
+      const sel = drag.sel;
+      const o = drag.orig;
+      const c = drag.corner;
+      const MIN = 0.01;
+      let nx = o.nx, ny = o.ny, nw = o.nw, nh = o.nh;
+
+      if (c.includes('e')) nw = Math.max(MIN, p.nx - o.nx);
+      if (c.includes('s')) nh = Math.max(MIN, p.ny - o.ny);
+      if (c.includes('w')) {
+        const right = o.nx + o.nw;
+        const newNx = Math.min(p.nx, right - MIN);
+        nw = right - newNx; nx = newNx;
+      }
+      if (c.includes('n')) {
+        const bottom = o.ny + o.nh;
+        const newNy = Math.min(p.ny, bottom - MIN);
+        nh = bottom - newNy; ny = newNy;
+      }
+      sel.nx = Math.max(0, nx);
+      sel.ny = Math.max(0, ny);
+      sel.nw = Math.min(1 - sel.nx, nw);
+      sel.nh = Math.min(1 - sel.ny, nh);
+      applyStyle(sel);
+    }
+  });
+
+  function endDrag() {
+    if (mode === 'drawing' && drag) {
+      const sel = drag.sel;
+      sel.el.classList.remove('drawing');
+      const r = overlay.getBoundingClientRect();
+      if (sel.nw * r.width < settings.minSize || sel.nh * r.height < settings.minSize) {
+        removeSelection(sel);
+      } else {
+        // Re-number once the drag is done so reading-order labels are stable
+        renumber();
+      }
+    } else if (mode === 'moving' || mode === 'resizing') {
+      // Re-apply ordering after move/resize
+      renumber();
+    }
+    mode = null;
+    drag = null;
+  }
+  overlay.addEventListener('pointerup', endDrag);
+  overlay.addEventListener('pointercancel', endDrag);
+
+  // ---------- PDF rendering ----------
+  async function renderPage(pageNum) {
+    const page = await pdfDoc.getPage(pageNum);
+    const viewport = page.getViewport({ scale: PREVIEW_SCALE });
+
+    canvas.width  = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    syncOverlaySize();
+  }
+
+  function updatePageNav() {
+    pageInfo.textContent = totalPages > 0 ? `Page ${currentPage} / ${totalPages}` : '—';
+    prevBtn.disabled = currentPage <= 1;
+    nextBtn.disabled = currentPage >= totalPages;
+  }
+
+  async function goToPage(pageNum) {
+    if (!pdfDoc || pageNum < 1 || pageNum > totalPages) return;
+    persistCurrentPage();
+    currentPage = pageNum;
+    await renderPage(pageNum);
+
+    overlay.innerHTML = '';
+    selections = [];
+    const saved = selectionsByPage[pageNum] || [];
+    saved.forEach(data => {
+      const sel = { id: data.id, nx: data.nx, ny: data.ny, nw: data.nw, nh: data.nh };
+      sel.el = createSelectionElement(sel);
+      overlay.appendChild(sel.el);
+      selections.push(sel);
+    });
+    selections.forEach(applyStyle);
+    renumber();
+    updatePageNav();
+  }
+
+  // ---------- Load PDF ----------
+  pdfInput.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    pdfInput.value = '';
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+      alert('Please choose a PDF file.');
+      return;
+    }
+    try {
+      const data = await file.arrayBuffer();
+      pdfDoc = await pdfjsLib.getDocument({ data }).promise;
+      totalPages = pdfDoc.numPages;
+
+      Object.keys(selectionsByPage).forEach(k => delete selectionsByPage[k]);
+      selections = [];
+      overlay.innerHTML = '';
+      nextId = 1;
+      currentPage = 1;
+
+      await goToPage(1);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to load PDF: ' + err.message);
+    }
+  });
+
+  // ---------- Page navigation ----------
+  prevBtn.addEventListener('click', () => {
+    if (currentPage > 1) goToPage(currentPage - 1).catch(err => alert(err.message));
+  });
+  nextBtn.addEventListener('click', () => {
+    if (currentPage < totalPages) goToPage(currentPage + 1).catch(err => alert(err.message));
+  });
+
+  // ---------- Clear ----------
+  clearBtn.addEventListener('click', () => {
+    if (!confirm('Remove all selections on this page?')) return;
+    clearCurrentPage();
+  });
+
+  // ---------- Settings UI ----------
+  settingsBtn.addEventListener('click', () => {
+    syncFormFromSettings();
+    renumber(); // refresh next-preview
+    settingsDialog.showModal();
+  });
+
+  document.getElementById('close-settings-btn').addEventListener('click', () => {
+    settingsDialog.close();
+  });
+
+  document.getElementById('reset-settings-btn').addEventListener('click', () => {
+    settings = { ...DEFAULT_SETTINGS };
+    saveSettings();
+    syncFormFromSettings();
+    renumber();
+  });
+
+  settingsForm.addEventListener('input', () => {
+    readFormIntoSettings();
+    saveSettings();
+    qualityVal.textContent = settings.quality;
+    updateQualityVisibility();
+    renumber();
+  });
+
+  // ---------- Export ----------
+  exportBtn.addEventListener('click', async () => {
+    if (!pdfDoc) return;
+    const all = getAllSelectionsOrdered();
+
+    if (all.length === 0) {
+      alert('No selections. Drag on the PDF first.');
+      return;
+    }
+
+    exportBtn.disabled = true;
+    exportBtn.textContent = 'Zipping…';
+
+    try {
+      const zip = new JSZip();
+      const pageCanvasCache = {};
+      const ext = extFor(settings.format);
+      const mime = settings.format === 'jpeg' ? 'image/jpeg'
+                : settings.format === 'webp' ? 'image/webp'
+                : 'image/png';
+      const useQuality = (settings.format === 'jpeg' || settings.format === 'webp');
+
+      for (let i = 0; i < all.length; i++) {
+        const sel = all[i];
+
+        if (!pageCanvasCache[sel.pageNum]) {
+          const page = await pdfDoc.getPage(sel.pageNum);
+          const viewport = page.getViewport({ scale: settings.exportScale });
+          const c = document.createElement('canvas');
+          c.width  = Math.floor(viewport.width);
+          c.height = Math.floor(viewport.height);
+          await page.render({ canvasContext: c.getContext('2d'), viewport }).promise;
+          pageCanvasCache[sel.pageNum] = c;
+        }
+        const src = pageCanvasCache[sel.pageNum];
+
+        const sx = Math.round(sel.nx * src.width);
+        const sy = Math.round(sel.ny * src.height);
+        const sw = Math.round(sel.nw * src.width);
+        const sh = Math.round(sel.nh * src.height);
+        if (sw <= 0 || sh <= 0) continue;
+
+        const crop = document.createElement('canvas');
+        crop.width = sw;
+        crop.height = sh;
+        crop.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+
+        const blob = await new Promise(res => {
+          if (useQuality) crop.toBlob(res, mime, settings.quality / 100);
+          else crop.toBlob(res, mime);
+        });
+        if (blob) {
+          const fname = nameFor(i, sel.pageNum) + '.' + ext;
+          zip.file(fname, blob);
+        }
+      }
+
+      if (Object.keys(zip.files).length === 0) {
+        alert('No valid crops produced.');
+        return;
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'questions.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (err) {
+      console.error(err);
+      alert('Export failed: ' + err.message);
+    } finally {
+      exportBtn.disabled = false;
+      exportBtn.textContent = 'Export ZIP';
+    }
+  });
+
+  // ---------- Init ----------
+  loadSettings();
+  syncFormFromSettings();
+  renumber();
+  updatePageNav();
+})();
+</script>
+
+</body>
+</html>
